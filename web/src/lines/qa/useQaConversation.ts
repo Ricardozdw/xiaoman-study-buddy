@@ -3,7 +3,7 @@ import { applyFrame, emptyAnswer, nextCurrentLectureId, appendLocalNotice } from
 import { consumeSse, requestJson, ensureQaSession } from "./transport";
 import type { Answer, Lecture } from "./types";
 
-export function useQaConversation(options: { initialThreadId?: string } = {}) {
+export function useQaConversation(options: { initialThreadId?: string; studyLectureId?: string } = {}) {
   const [messages, setMessages] = useState<Answer[]>([]);
   const [busy, setBusy] = useState(false);
   const [sessionReady, setSessionReady] = useState(false);
@@ -32,7 +32,7 @@ export function useQaConversation(options: { initialThreadId?: string } = {}) {
     setMessages(list => [...list, { ...emptyAnswer(crypto.randomUUID()), role: "user", text, status: "done" }, emptyAnswer(id)]);
     const update = (fn: (answer: Answer) => Answer) => setMessages(list => list.map(item => item.id === id ? fn(item) : item));
     try {
-      const response = await fetch("/api/chat/stream", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, lecture_id: selectedLectureId ?? lectureId, thread_id: threadId.current }), signal: controller.signal });
+      const response = await fetch("/api/chat/stream", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, lecture_id: selectedLectureId ?? (lectureId || options.studyLectureId || ""), thread_id: threadId.current }), signal: controller.signal });
       await consumeSse(response, frame => {
         if (frame.type === "meta" && typeof frame.thread_id === "string") threadId.current = frame.thread_id;
         setCurrentLectureId(current => nextCurrentLectureId(current, frame));
@@ -44,5 +44,5 @@ export function useQaConversation(options: { initialThreadId?: string } = {}) {
       update(answer => ({ ...answer, status: "error", error: stopped ? "已停止生成，这条回答未完成。" : error instanceof Error ? error.message : "连接失败，请重试。" }));
     } finally { active.current = null; setBusy(false); }
   }
-  return { messages, busy, sessionReady, addNotice: (text: string) => setMessages(list => appendLocalNotice(list, text)), addNote: (text: string) => setMessages(list => [...list, { ...emptyAnswer(crypto.randomUUID()), text, status: "done", intent: "notice" }]), send, stop: () => active.current?.abort(), lectures, lectureId, setLectureId, currentLectureId, lectureError, threadId };
+  return { messages, busy, sessionReady, addNotice: (text: string) => setMessages(list => appendLocalNotice(list, text)), addNote: (text: string) => setMessages(list => [...list, { ...emptyAnswer(crypto.randomUUID()), text, status: "done", intent: "notice" }]), send, stop: () => active.current?.abort(), lectures, lectureId, setLectureId, currentLectureId: options.studyLectureId || currentLectureId, lectureError, threadId };
 }

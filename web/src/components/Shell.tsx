@@ -7,6 +7,7 @@ import { DashboardPanel, DashboardSummary } from "../lines/dashboard/Dashboard";
 import { fetchBoard, isDashboardRequest } from "../lines/dashboard/client";
 import { mergeDashboardTurns, type DashboardTurn } from "../lines/dashboard/conversation";
 import { MaterialsLine, type MaterialsHandle } from "../lines/materials/Placeholder";
+import { validatePdf } from "../lines/materials/api";
 import { NoteView, OriginalView } from "../lines/materials/NoteView";
 import { useMaterialsWorkspace } from "../lines/materials/useMaterialsWorkspace";
 import { PlanLine } from "../lines/plan/Placeholder";
@@ -20,14 +21,16 @@ import { advanceProgress, getCurrentOutline, getMistakes, getStatus, getTodaySum
 import { ExamCard } from "../lines/v2/ExamCard";
 import { DaySummaryCard } from "../lines/v2/DaySummaryCard";
 import { MistakeBookCard } from "../lines/v2/MistakeBookCard";
+import { canResumePractice, studyLectureId, taskLectureId } from "../lines/v2/lectureContext";
 import { currentUnitNo, firstLectureStep } from "../lines/v2/logic";
 import { PathEntry, PathPanel } from "../lines/v2/PathPanel";
 import { attentionItems, headline, type AttnItem, type AttnTask } from "../lines/v2/attention";
 import { GOAL_DONE_RAIL, NEXT_GOAL_HINT } from "../lines/v2/cards";
 import { subscribeGoalDone } from "../lines/v2/done";
 import { AcceptedOutlineBar } from "../lines/v2/GoalFlowV2";
-import { OUTLINE_BADGE, answerUsesOutlineSource, isOutlineFilename } from "../lines/v2/source";
+import { OUTLINE_BADGE, answerUsesOutlineSource, displayAnswer, isOutlineFilename } from "../lines/v2/source";
 import { V2Cards } from "../lines/v2/V2Cards";
+import { saveTask } from "../lines/v2/lecture";
 import { LectureCard } from "../lines/v2/LectureCard";
 import { Badge, Bubble, Button, Card, Icon, IconButton, TaskArt } from "./ui";
 
@@ -58,7 +61,14 @@ export function Shell() {
     { id: "hi", role: "xiaoman", text: "我是小满。今天有三件小事，想从哪件开始都行；有不懂的，直接问我。" },
   ]);
   const [draft, setDraft] = useState("");
-  const qa = useQaConversation();
+  // 只读一次。404 或连不上时 getStatus 为 false，对话仍走计划线原来的定目标。
+  const [v2Enabled, setV2Enabled] = useState<boolean | null>(null);
+  const [activeLecture, setActiveLecture] = useState<{ unitNo: number; taskId: string } | null>(null);
+  const [extraLecture, setExtraLecture] = useState<number | null>(null);
+  const [reviewLecture, setReviewLecture] = useState<number | null>(null);
+  const openedUnit = reviewLecture ?? extraLecture ?? activeLecture?.unitNo ?? null;
+  const studyId = source === "api" && v2Enabled && !plan.needs_setup ? studyLectureId(plan.tasks, openedUnit) : "";
+  const qa = useQaConversation({ studyLectureId: studyId });
   const { lectureId, setLectureId } = qa;
   const [dashboardTurns, setDashboardTurns] = useState<DashboardTurn[]>([]);
   const [dashboardBusy, setDashboardBusy] = useState(false);
@@ -83,8 +93,41 @@ export function Shell() {
   // 开始上传时把讲次钉住，免得交完自动勾掉任务后，卡片跟着跳到下一讲。
   const [pinnedUpload, setPinnedUpload] = useState("");
   const planUploadLecture = plan.tasks.find((task) => task.status === "todo" && task.kind === "learn" && task.ref?.source === "upload")?.ref?.lecture_id || "";
-  const uploadLectureId = lectureId || pinnedUpload || planUploadLecture || effectiveLectureId;
   const needsGoal = source === "api" && plan.needs_setup === true;
+  const uploadLectureId = lectureId || pinnedUpload || (needsGoal && v2Enabled ? "lec-1" : planUploadLecture || effectiveLectureId);
+  const [pendingGoal, setPendingGoal] = useState<Handoff["data"] | null | undefined>();
+  const [goalError, setGoalError] = useState("");
+  const [resetting, setResetting] = useState(false);
+
+  useEffect(() => {
+    if (!needsGoal || !v2Enabled) return;
+    let cancelled = false;
+    void api<{ pending: Handoff["data"] | null }>("/api/v2/goal/pending").then(result => {
+      if (cancelled) return;
+      if (result.source !== "api") setGoalError("暂时没能读取上次的进度，请刷新重试。");
+      setPendingGoal(result.source === "api" ? result.envelope.data.pending : null);
+    });
+    return () => { cancelled = true; };
+  }, [needsGoal, v2Enabled]);
+
+  async function restartGoal() {
+    setResetting(true);
+    const result = await api("/api/v2/goal/pending", { method: "DELETE" });
+    if (result.source === "api" && result.envelope.ok) window.location.reload();
+    else {
+      setGoalError("暂时没能重新开始，请再试一次。");
+      setResetting(false);
+    }
+  }
+
+  function quickReply(text: string) {
+    if (needsGoal && text === "有，现在交") {
+      materials.current?.chooseFile();
+      return;
+    }
+    void qa.send(text);
+  }
+
   const [sourceReference, setSourceReference] = useState<Reference | null>(null);
   const [tab, setTab] = useState<Tab | null>(null);
   const [rail, setRail] = useState(false);
@@ -92,19 +135,14 @@ export function Shell() {
   const [permissions, setPermissions] = useState<Permissions | null>(null);
   // 往下滑时小满缩成顶部小头像，给对话腾出地方。
   const [compact, setCompact] = useState(false);
-  // 只读一次。404 或连不上时 getStatus 为 false，对话仍走计划线原来的定目标。
-  const [v2Enabled, setV2Enabled] = useState<boolean | null>(null);
-  const [activeLecture, setActiveLecture] = useState<{ unitNo: number; taskId: string } | null>(null);
   const [outline, setOutline] = useState<OutlineView | null>(null);
   const [activeExam, setActiveExam] = useState(false);
-  const [extraLecture, setExtraLecture] = useState<number | null>(null);
-  const [reviewLecture, setReviewLecture] = useState<number | null>(null);
   const [mistakeCount, setMistakeCount] = useState<number | null>(null);
   const [showMistakes, setShowMistakes] = useState(false);
   const [mistakeTick, setMistakeTick] = useState(0);
   const [goalDone, setGoalDone] = useState(false);
   const [nextGoalHint, setNextGoalHint] = useState(false);
-  const [doneNote, setDoneNote] = useState("");
+  const [taskError, setTaskError] = useState("");
   // 在对话里刚确认大纲：今天的安排接在对话后面，不插到最上面。
   const [justAccepted, setJustAccepted] = useState(false);
   // 正在做的那一件（左栏显示“进行中”，再点只是回到它，不重新开始）。
@@ -116,7 +154,7 @@ export function Shell() {
   const [tools, setTools] = useState(false);
   const activityRef = useRef<HTMLDivElement>(null);
   // 打开一张卡（错题本 / 讲解 / 考试 / 重看 / 接着练）时，定位到“这一张”的开头，停在顶栏下面。
-  // 卡片内容是异步出来的（“正在准备” → 正文），头 2 秒里高度变了就再对齐一次；用户自己滚了就不再跟。
+  // 卡片内容异步到达后重新对齐；用户滚动或操作卡片后停止跟随。
   const [focus, setFocus] = useState<{ key: string; n: number } | null>(null);
   const focusOn = (key: string) => setFocus({ key, n: Date.now() });
   useEffect(() => { if (showMistakes) focusOn("mistakes"); }, [showMistakes]);
@@ -146,6 +184,7 @@ export function Shell() {
     stream.addEventListener("wheel", stop, { passive: true });
     stream.addEventListener("touchmove", stop, { passive: true });
     stream.addEventListener("keydown", stop);
+    stream.addEventListener("pointerdown", stop);
     return () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(done);
@@ -153,6 +192,7 @@ export function Shell() {
       stream.removeEventListener("wheel", stop);
       stream.removeEventListener("touchmove", stop);
       stream.removeEventListener("keydown", stop);
+      stream.removeEventListener("pointerdown", stop);
     };
   }, [focus]);
   const streamRef = useRef<HTMLDivElement>(null);
@@ -218,6 +258,7 @@ export function Shell() {
 
   // 练习没出来（回答失败）：左栏不再显示“进行中”，再点就能重新出题。
   const lastAnswer = qa.messages.at(-1);
+  const currentGoal = !lastAnswer ? pendingGoal : lastAnswer.handoff?.intent === "goal" ? lastAnswer.handoff.data : null;
   useEffect(() => {
     if (lastAnswer?.role === "assistant" && lastAnswer.status === "error") setInProgress(null);
   }, [lastAnswer?.id, lastAnswer?.status]);
@@ -231,7 +272,7 @@ export function Shell() {
     resumeChecked.current = true;
     if (!practice || !quizId) return;
     void api<Handoff["data"]>(`/api/quizzes/${encodeURIComponent(quizId)}`).then((result) => {
-      if (result.source === "api" && !result.envelope.data.completed && result.envelope.data.questions?.length) {
+      if (result.source === "api" && canResumePractice(practice, result.envelope.data)) {
         setResumeQuiz(result.envelope.data);
         setInProgress(practice.id);
       }
@@ -306,12 +347,12 @@ export function Shell() {
 
   async function toggleTask(id: string, status: "todo" | "done") {
     const next = status === "done" ? "todo" : "done";
-    const result = await api<{ status: string }>(`/api/tasks/${id}`, { method: "PATCH", body: JSON.stringify({ status: next }) });
-    if (result.source === "api") {
-      setPlan({ ...plan, tasks: plan.tasks.map((task) => (task.id === id ? { ...task, status: result.envelope.data.status as "todo" | "done" } : task)) });
-    } else {
-      setPlan({ ...plan, tasks: plan.tasks.map((task) => (task.id === id ? { ...task, status: next } : task)) });
+    if (source === "api" && !await saveTask(id, next)) {
+      setTaskError("还没确认进度已保存，请再点一次。");
+      return;
     }
+    setTaskError("");
+    setPlan(prev => ({ ...prev, tasks: prev.tasks.map(t => t.id === id ? { ...t, status: next } : t) }));
   }
 
   async function send() {
@@ -362,7 +403,7 @@ export function Shell() {
 
   function startTask(task: PlanToday["tasks"][number]) {
     setRail(false);
-    setDoneNote("");
+    setTaskError("");
     // 已经在做这一件：回到它，不重新开始（练习不会再出一组新题）。
     if (task.id === inProgress || task.id === activeLecture?.taskId) {
       if (task.id === activeLecture?.taskId) focusOn("lecture");
@@ -374,7 +415,7 @@ export function Shell() {
     setInProgress(task.id);
     if (task.kind === "learn" && task.ref?.source === "lecture") setActiveLecture({ unitNo: task.ref.lecture_no!, taskId: task.id });
     else if (task.kind === "learn" && task.ref?.lecture_id) { setPinnedUpload(task.ref.lecture_id); materials.current?.chooseFile(); }
-    else if (task.kind === "practice" && task.ref?.lecture_no) void qa.send(`出几道第 ${task.ref.lecture_no} 讲的练习题`);
+    else if (task.kind === "practice" && task.ref?.lecture_no) void qa.send(`出几道第 ${task.ref.lecture_no} 讲的练习题`, taskLectureId(task.ref));
     else if (task.kind === "exam") setActiveExam(true);
   }
 
@@ -387,11 +428,13 @@ export function Shell() {
   }
 
   async function finishLecture(taskId: string, unitNo: number) {
-    await api(`/api/tasks/${taskId}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) });
+    if (!await saveTask(taskId, "done")) return false;
+    setPlan(prev => ({ ...prev, tasks: prev.tasks.map(t => t.id === taskId ? { ...t, status: "done" } : t) }));
     setActiveLecture(null);
     // 小步庆祝：放进对话流里（不是模型说的，不标 AI），紧接着出练习。
-    qa.addNote(`✓ 第 ${unitNo} 讲学完了，接着练几道题巩固一下。`);
+    qa.addNote(`✓ 第 ${unitNo} 讲学完了。`);
     await startNext(taskId);
+    return true;
   }
 
   const doneCount = plan.tasks.filter((task) => task.status === "done").length;
@@ -622,8 +665,13 @@ export function Shell() {
               )}
             </section>
             {source === "api" && v2Enabled === true && plan.needs_setup === true && <>
-              <Bubble role="xiaoman">我是小满。说说你想学什么、什么时候学完、每天有多少时间，我帮你拆成每天的小任务。</Bubble>
-              {qa.messages.length === 0 && (
+              {!pendingGoal && <Bubble role="xiaoman">我是小满。说说你想学什么、什么时候学完、每天有多少时间，我帮你拆成每天的小任务。</Bubble>}
+              {goalError && <p role="alert">{goalError}</p>}
+              {!lastAnswer && pendingGoal && <>
+                <Bubble role="xiaoman">{pendingGoal.question}</Bubble>
+                <QaHandoff handoff={{ intent: "goal", data: pendingGoal }} onQuickReply={quickReply} />
+              </>}
+              {!lastAnswer && pendingGoal === null && !goalError && (
                 <div className="quick-replies examples" role="group" aria-label="可以这样说">
                   {EXAMPLES.map((text) => <Button key={text} disabled={!qa.sessionReady || busy} onClick={() => void qa.send(text)}>{text}</Button>)}
                 </div>
@@ -638,7 +686,13 @@ export function Shell() {
             {conversationWithMaterials.map((entry, index) => entry.kind === "materials" ? (
               <div key="materials" hidden={!uploadAfter} onChangeCapture={event => {
                 const target = event.target;
-                if (target instanceof HTMLInputElement && target.type === "file" && target.files?.length) markUpload();
+                if (target instanceof HTMLInputElement && target.type === "file" && target.files?.length) {
+                  markUpload();
+                  if (needsGoal && currentGoal?.step === "materials" && !validatePdf(target.files[0])) {
+                    setPinnedUpload(uploadLectureId);
+                    void qa.send("有，现在交");
+                  }
+                }
               }}>
                 <MaterialsLine
                   ref={materials}
@@ -654,10 +708,10 @@ export function Shell() {
               </div>
             ) : entry.kind === "qa" ? (
               <Fragment key={entry.answer.id}>
-                {answerUsesOutlineSource({ references: entry.answer.references, handoffIntent: entry.answer.handoff?.intent, lectureId: qa.currentLectureId || effectiveLectureId }, availableLectures) && (
+                {answerUsesOutlineSource({ references: entry.answer.references, handoffIntent: entry.answer.handoff?.intent, lectureId: entry.answer.handoff?.data.lecture_id || qa.currentLectureId || effectiveLectureId }, availableLectures) && (
                   <p className="v2-source"><Badge>{OUTLINE_BADGE}</Badge></p>
                 )}
-                <QaAnswer answer={entry.answer} active={index === conversationWithMaterials.length - 1 || (index === conversationWithMaterials.length - 2 && conversationWithMaterials.at(-1)?.kind === "materials")} onPlanChange={setPlan} onQuickReply={(text) => void qa.send(text)} onRetry={() => { const prev = conversationWithMaterials.slice(0, index).reverse().find((item) => item.kind === "qa" && item.answer.role === "user"); if (prev && prev.kind === "qa") void qa.send(prev.answer.text); }} onNextTask={() => void startNext()} onGoalAccepted={() => { setDoneNote(""); setJustAccepted(true); void refreshStudy(); }} onReference={(reference) => { workspace.clearOriginal(); setSourceReference(reference); setTab("page"); }} />
+                <QaAnswer answer={displayAnswer(entry.answer, availableLectures)} active={index === conversationWithMaterials.length - 1 || (index === conversationWithMaterials.length - 2 && conversationWithMaterials.at(-1)?.kind === "materials")} onPlanChange={setPlan} onQuickReply={quickReply} onRetry={() => { const prev = conversationWithMaterials.slice(0, index).reverse().find((item) => item.kind === "qa" && item.answer.role === "user"); if (prev && prev.kind === "qa") void qa.send(prev.answer.text); }} onNextTask={() => void startNext()} onGoalAccepted={() => { setTaskError(""); setJustAccepted(true); void refreshStudy(); }} onReference={(reference) => { workspace.clearOriginal(); setSourceReference(reference); setTab("page"); }} />
               </Fragment>
             ) : (
               <Fragment key={entry.turn.id}>
@@ -667,6 +721,10 @@ export function Shell() {
                     : <p role="status">正在读取看板…</p>}
               </Fragment>
             ))}
+            {needsGoal && currentGoal?.step && <>
+              {currentGoal.step === "materials" && <p className="aux">现在交的 PDF 会放在第 1 讲，供问答和练习使用。</p>}
+              <Button disabled={busy || resetting} onClick={() => void restartGoal()}>重新定目标</Button>
+            </>}
             {qa.lectureError && <p role="alert">{qa.lectureError}</p>}
             {justAccepted && planOpening}
             <div className="activity" ref={activityRef}>
@@ -693,17 +751,21 @@ export function Shell() {
               <div data-focus="review"><LectureCard key={`review-${reviewLecture}`} unitNo={reviewLecture} doneLabel="看完了" onDone={() => setReviewLecture(null)} /></div>
             )}
             {extraLecture !== null && (
-              <div data-focus="extra"><LectureCard unitNo={extraLecture} doneLabel="学完了" onDone={() => {
-                void advanceProgress(extraLecture).then(async () => { setOutline(await getCurrentOutline()); setExtraLecture(null); });
+              <div data-focus="extra"><LectureCard unitNo={extraLecture} doneLabel="学完了" onDone={async () => {
+                const saved = await advanceProgress(extraLecture);
+                if (!saved.ok) return false;
+                setOutline(await getCurrentOutline());
+                setExtraLecture(null);
+                return true;
               }} /></div>
             )}
             {showMistakes && <div data-focus="mistakes"><MistakeBookCard onClose={() => { setShowMistakes(false); setMistakeTick((n) => n + 1); }} onChanged={() => setMistakeTick((n) => n + 1)} /></div>}
-            {activeExam && <div data-focus="exam"><ExamCard onDone={() => { setActiveExam(false); setDoneNote(""); setMistakeTick((n) => n + 1); void refreshStudy(); }} /></div>}
+            {activeExam && <div data-focus="exam"><ExamCard onDone={() => { setActiveExam(false); setTaskError(""); setMistakeTick((n) => n + 1); void refreshStudy(); }} /></div>}
             {activeLecture && (
-              <div data-focus="lecture"><LectureCard unitNo={activeLecture.unitNo} onDone={() => void finishLecture(activeLecture.taskId, activeLecture.unitNo)} /></div>
+              <div data-focus="lecture"><LectureCard unitNo={activeLecture.unitNo} onDone={() => finishLecture(activeLecture.taskId, activeLecture.unitNo)} /></div>
             )}
             </div>
-            {doneNote && <p className="done-note" role="status"><Icon name="check" />{doneNote}</p>}
+            {taskError && <p className="aux" role="alert">{taskError}</p>}
             {cards.map((card) => (
               <StudyCardView
                 key={card.id}
@@ -726,10 +788,10 @@ export function Shell() {
               value={draft}
               maxLength={4000}
               onChange={(event) => setDraft(event.target.value)}
-              placeholder={needsGoal ? "比如：两周后考 PMP，每天半小时" : "有不懂的，直接问小满"}
+              placeholder={needsGoal ? (currentGoal?.step ? "可以直接回答，也可以点选项" : "比如：两周后考 PMP，每天半小时") : "有不懂的，直接问小满"}
               aria-label="跟小满说一句"
             />
-            {realLectures.length >= 2 && <LecturePicker value={lectureId} onChange={setLectureId} lectures={realLectures} currentLectureId={effectiveLectureId} disabled={busy} />}
+            {realLectures.length >= 2 && <LecturePicker value={lectureId} onChange={setLectureId} lectures={realLectures} currentLectureId={qa.currentLectureId || effectiveLectureId} disabled={busy} />}
             {qa.busy && <Button onClick={qa.stop}>停止</Button>}
             <IconButton type="submit" icon="up" label="发送" variant="primary" disabled={busy || !qa.sessionReady} />
           </form>

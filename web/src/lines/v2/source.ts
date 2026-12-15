@@ -5,7 +5,7 @@ export const OUTLINE_FILENAME_PREFIX = "AI 学习大纲";
 export const OUTLINE_BADGE = "通用知识，没有出处";
 
 export function isOutlineFilename(name: string | null | undefined): boolean {
-  return typeof name === "string" && name.startsWith(OUTLINE_FILENAME_PREFIX);
+  return typeof name === "string" && name.startsWith(OUTLINE_FILENAME_PREFIX) && !/\.pdf$/i.test(name);
 }
 
 export function outlineLectureIds(lectures: { id: string; title?: string }[]): Set<string> {
@@ -19,4 +19,14 @@ export function answerUsesOutlineSource(
   const ids = outlineLectureIds(lectures);
   if ((input.references || []).some((ref) => typeof ref.lecture_id === "string" && ids.has(ref.lecture_id))) return true;
   return input.handoffIntent === "quiz" && typeof input.lectureId === "string" && ids.has(input.lectureId);
+}
+
+/** 仅隐藏 AI 大纲合成页的页码。上传的 PDF 保留原文和每一处引用。 */
+export function displayAnswer<T extends { text: string; references: { lecture_id: string }[] }>(
+  answer: T, lectures: { id: string; title?: string }[],
+): T {
+  if (!answer.references.length) return answer;
+  const ids = outlineLectureIds(lectures);
+  if (!answer.references.every(ref => ids.has(ref.lecture_id))) return answer;
+  return { ...answer, text: answer.text.replace(/【第\s*\d+\s*页】/g, ""), references: [] };
 }

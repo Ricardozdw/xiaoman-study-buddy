@@ -113,7 +113,7 @@ def rule_greeting(facts: dict[str, Any]) -> str:
         when = "昨天" if facts.get("last_was_yesterday") else "上次"
         return f"早。{when}第 {mistakes['lecture_no']} 讲有 {mistakes['count']} 道没做对，今天先花几分钟重做。"
     if facts.get("first_visit"):
-        return "你好，我是小满。今天的三件在左边，先做第一件就好。"
+        return "你好，我是小满。今天有三件事，先做第一件就好。"
     if facts.get("first_task"):
         return f"早。今天的三件排好了，先做「{facts['first_task']}」。"
     return "早。今天的三件都做完了，想学的话可以再练几道。"

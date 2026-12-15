@@ -1,41 +1,42 @@
 import { useEffect, useState } from "react";
-import { api } from "../../api/client";
 import { Button, Card } from "../../components/ui";
+import { loadLecture, type Lecture } from "./lecture";
 
-export type Lecture = {
-  title: string;
-  sections: { heading: string; content: string; example: string }[];
-  label: string;
-};
+export type { Lecture } from "./lecture";
 
-// 同一讲同时只发一次请求（开发模式下组件会挂载两次；连点也不重复生成）。
-const inflight = new Map<number, ReturnType<typeof api<Lecture>>>();
-function loadLecture(unitNo: number) {
-  const running = inflight.get(unitNo);
-  if (running) return running;
-  const request = api<Lecture>("/api/v2/lecture", { method: "POST", body: JSON.stringify({ unit_no: unitNo }) })
-    .finally(() => inflight.delete(unitNo));
-  inflight.set(unitNo, request);
-  return request;
-}
-
-export function LectureCard({ unitNo, onDone, doneLabel = "学完了，去练一练" }: { unitNo: number; onDone: () => void; doneLabel?: string }) {
+export function LectureCard({ unitNo, onDone, doneLabel = "学完了，去练一练" }: { unitNo: number; onDone: () => void | Promise<boolean>; doneLabel?: string }) {
   const [lecture, setLecture] = useState<Lecture | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    setBusy(true);
-    setError("");
-    void loadLecture(unitNo)
-      .then((result) => {
-        if (!cancelled && result.source === "api") setLecture(result.envelope.data);
-      })
-      .catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : "讲解加载失败，请稍后重试。"); })
-      .finally(() => { if (!cancelled) setBusy(false); });
+    setLecture(null);
+    setFailed(false);
+    setShown(1);
+    setSaveFailed(false);
+    void loadLecture(unitNo).then(data => {
+      if (cancelled) return;
+      setLecture(data);
+      setFailed(!data);
+    }).catch(() => { if (!cancelled) setFailed(true); });
     return () => { cancelled = true; };
-  }, [unitNo]);
+  }, [unitNo, attempt]);
+
+  async function finish() {
+    if (saving) return;
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      if (await onDone() === false) setSaveFailed(true);
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   // 一节一节往下看（像多邻国的小步子），不一次铺一大段；重看时直接全部展开。
   const total = lecture?.sections.length ?? 0;
@@ -52,13 +53,18 @@ export function LectureCard({ unitNo, onDone, doneLabel = "学完了，去练一
           <span>第 {unitNo} 讲{tag ? ` · ${tag}` : ""}</span>
           {total > 0 && !review && <span className="head-count">第 {visible} / {total} 节</span>}
         </div>
-        <h3>{lecture?.title ?? "小满正在准备这一讲…"}</h3>
+        <h3>{lecture?.title ?? (failed ? "这讲暂时没加载出来" : "小满正在准备这一讲…")}</h3>
         {total > 0 && !review && (
           <div className="quiz-progress" aria-hidden="true"><span style={{ width: `${(visible / total) * 100}%` }} /></div>
         )}
       </header>
-      {busy && <p role="status" className="aux">大概要十几秒，稍等一下。</p>}
-      {error && <p role="alert" className="aux">{error}</p>}
+      {!lecture && !failed && <p role="status" className="aux">大概要十几秒，稍等一下。</p>}
+      {failed && <>
+        <p role="alert" className="aux">学习进度没有变化，可以重新加载。</p>
+        <div className="btns"><Button onClick={() => setAttempt(n => n + 1)}>重新加载</Button>
+          {review && <Button onClick={() => void onDone()}>关闭</Button>}
+        </div>
+      </>}
       {lecture && (
         <>
           {lecture.sections.slice(0, visible).map((section) => (
@@ -68,9 +74,10 @@ export function LectureCard({ unitNo, onDone, doneLabel = "学完了，去练一
               {section.example && <p className="lecture-example"><strong>例</strong>{section.example}</p>}
             </section>
           ))}
+          {saveFailed && <p role="alert" className="aux">还没确认进度已保存，请重试。</p>}
           <div className="btns">
             {last
-              ? <Button variant="primary" onClick={onDone}>{doneLabel}</Button>
+              ? <Button variant="primary" disabled={saving} onClick={() => void finish()}>{saving ? "正在保存…" : saveFailed ? "重新保存" : doneLabel}</Button>
               : <Button variant="primary" onClick={() => setShown((n) => n + 1)}>下一节（{visible + 1} / {total}）</Button>}
           </div>
         </>

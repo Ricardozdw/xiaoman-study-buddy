@@ -37,6 +37,25 @@ def pending(user_id):
         return p
 
 
+def resume(user_id):
+    ensure_schema()
+    p = pending(user_id)
+    if not p or p.get("step") not in QUESTIONS:
+        return None
+    return _question(p["step"], ack=f"接着定「{p['title']}」的计划。")
+
+
+def restart(user_id):
+    """只重置尚在提问的草稿，不动已确认的计划和记录。"""
+    ensure_schema()
+    with SessionLocal.begin() as session:
+        goal = session.scalar(select(Goal).where(Goal.user_id == user_id).with_for_update())
+        if goal is not None:
+            data = json.loads(goal.summary_json or "{}")
+            if data.pop(PENDING_KEY, None) is not None:
+                goal.summary_json = json.dumps(data, ensure_ascii=False)
+
+
 def _save(session, user_id, p):
     goal, _ = _read(session, user_id)
     assert goal is not None

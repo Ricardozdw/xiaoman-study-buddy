@@ -107,6 +107,8 @@ python scripts/ensure_local_auth.py
 
 这条脚本只在 `AUTH_SECRET` 为空时，写进一串本机随机值，用来给网页会话签名。它不是模型密钥，也不会打印出来。`.env.example` 里 `XIAOMAN_MVP=1` 会藏起飞书、微信、写草稿、安全输入区和记忆卡这些两周用不到的入口。危机识别和出站护栏还在。
 
+要使用 V2 的对话定目标、学习路径和考试，在本机 `.env` 里设置 `XIAOMAN_V2=1`，修改后重启后端。没有模型密钥时只提供部分离线演示，讲解无法生成。真实模型配置可参考 `deploy/xiaoman/models.example.json`，把 `LLM_CONFIG_FILE=deploy/xiaoman/models.example.json` 与相应供应商密钥放在本机 `.env`。
+
 两个终端分别跑：
 
 ```bash

@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app.data_access.session import SessionLocal
 from app.study.common.db import ensure_schema
 from app.study.common.models import BadCase, MaterialPage, StudyEvent, StudyFile, StudyMessage
+from app.study.materials.storage import PATH_PREFIX
 from app.study.materials.content import SAMPLE_LECTURE_ID, SAMPLE_PAGES, fetch_lecture_pages
 from .safety import clean_text, clean_payload
 
@@ -28,12 +29,16 @@ def lectures(user_id: str) -> dict:
     ensure_schema()
     with SessionLocal() as session:
         rows = session.scalars(select(MaterialPage).where(MaterialPage.user_id == user_id).order_by(MaterialPage.lecture_id, MaterialPage.page_no)).all()
-        files = session.scalars(select(StudyFile).where(StudyFile.user_id == user_id).order_by(StudyFile.created_at.desc())).all()
+        files = session.scalars(select(StudyFile).where(StudyFile.user_id == user_id).order_by(StudyFile.created_at.desc(), StudyFile.id.desc())).all()
         events = session.scalars(select(StudyEvent).where(StudyEvent.user_id == user_id, StudyEvent.name == "qa.message").order_by(StudyEvent.at.desc()).limit(100)).all()
         groups: dict[str, list] = {}
         for row in rows:
             groups.setdefault(row.lecture_id, []).append({"page": row.page_no, "text": row.text})
         titles = {row.lecture_id: row.filename for row in reversed(files) if row.lecture_id}
+        # 与 fetch_lecture_pages 保持一致：已解析的上传件优先于同讲次稍后创建的 AI 大纲。
+        titles.update({row.lecture_id: row.filename for row in reversed(files)
+                       if row.lecture_id and row.storage_path.startswith(PATH_PREFIX)
+                       and row.parse_status in ("parsed", "ready")})
         items = [{"id": key, "title": titles.get(key) or key, "mock": _is_sample(pages)} for key, pages in groups.items()]
         if not items:
             items = [{"id": SAMPLE_LECTURE_ID, "title": "内置示例讲义", "mock": True}]

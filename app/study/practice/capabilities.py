@@ -18,7 +18,7 @@ from app.study.practice.schemas import CheckedQuiz, GeneratedQuestion, Generated
 from app.tools.prompt_data import UNTRUSTED_DATA_RULE
 
 VERSION = "v1"
-PROMPT_VERSIONS = {"practice.generate": "v2", "practice.check": "v1", "practice.rephrase": "v3"}
+PROMPT_VERSIONS = {"practice.generate": "v3", "practice.check": "v1", "practice.rephrase": "v3"}
 
 
 class PracticeError(ValueError):
@@ -112,6 +112,13 @@ def balance_answer(q: GeneratedQuestion) -> GeneratedQuestion:
     return q.model_copy(update={"options": [Option(id=i, text=t) for i, t in zip(ids, order)], "answer": ids[target]})
 
 
+def count_matches(stem: str, answer: str) -> bool:
+    """只拒绝明确要求两项、答案却列举三项及以上的题目。"""
+    if not re.search(r"哪一对|哪两(?:项|种|个|类)", stem):
+        return True
+    return len(re.split(r"、|与|和|及", answer)) < 3
+
+
 def generate(user_id: str, lecture_id: str, pages: list[dict], count: int, difficulty: str,
              original: dict | None = None, exclude_stems: list[str] | None = None) -> tuple[list[GeneratedQuestion], bool]:
     if not pages or not any(p["text"].strip() for p in pages):
@@ -142,6 +149,8 @@ def generate(user_id: str, lecture_id: str, pages: list[dict], count: int, diffi
     for q in generated.questions[:count]:
         valid = (compact(q.source.quote) in page_map.get(q.source.page, "")
                  and q.difficulty == difficulty and compact(q.stem) not in seen)
+        answer = next(o.text for o in q.options if o.id == q.answer)
+        valid = valid and count_matches(q.stem, answer)
         if original:
             valid = valid and compact(q.stem) not in {compact(original["stem"]), compact(original.get("previous_stem", ""))}
             valid = valid and q.knowledge_point == original["knowledge_point"]

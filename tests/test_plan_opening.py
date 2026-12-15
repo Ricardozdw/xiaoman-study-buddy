@@ -135,7 +135,14 @@ def test_progress_counts_days_with_done_tasks_this_week(client, auth, monkeypatc
 
     state = {"today": date(2026, 11, 11)}  # 周三
     monkeypatch.setattr(service, "today_for", lambda user_id: state["today"])
+    from app.data_access.session import SessionLocal
+    from app.study.common.models import StudyFile
+
     headers = auth("open-progress")
+    # 周五需要一件非学新任务。提供已学讲次的课件，排程才有可练习的内容。
+    with SessionLocal.begin() as session:
+        session.add(StudyFile(id="open-progress-file", user_id="open-progress", lecture_id="lec-2",
+                              filename="第二讲.pdf", parse_status="ready"))
     card = client.post(
         "/api/goals/draft",
         json={"title": "PMP", "exam_date": "2026-12-20", "lecture_count": "10 讲", "learned_up_to": "第 2 讲"},

@@ -148,3 +148,18 @@ def test_managed_upload_wins_over_legacy_records_and_preserves_requested_version
     assert current[0]["file_id"] == second_id and PAGE_THREE in current[0]["text"]
     assert first[0]["file_id"] == first_id and PAGE_ONE in first[0]["text"]
     assert all("Old unversioned" not in page["text"] for page in current + first)
+
+
+def test_uploaded_lecture_keeps_pdf_source_when_outline_is_newer(client, auth, monkeypatch):
+    from app.study.common.models import StudyFile
+
+    uid = "pdf-before-outline"
+    headers = auth(uid)
+    monkeypatch.setattr(materials_service, "has_llm", lambda **_: False)
+    upload(client, headers, pdf_bytes(PAGE_ONE, PAGE_THREE), lecture="lec-1", filename="project.pdf")
+    with SessionLocal.begin() as session:
+        session.add(StudyFile(id="outline-after-pdf", user_id=uid, lecture_id="lec-1", parse_status="ready",
+                              filename="AI 学习大纲（通用知识，非资料原文）", storage_path="v2-outline://example/1",
+                              created_at="2099-01-01"))
+    choices = client.get("/api/qa/lectures", headers=headers).json()["data"]["items"]
+    assert next(row["title"] for row in choices if row["id"] == "lec-1") == "project.pdf"

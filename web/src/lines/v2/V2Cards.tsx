@@ -1,3 +1,4 @@
+import { readExamDraft, saveExamDraft } from "./examDraft";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui";
 import {
@@ -90,8 +91,9 @@ export function V2Cards({ doneCount = 0, examInPlan = false, allLearned = true }
     }
     setQuiz(result.quiz);
     setStage(result.quiz.stage);
-    setIndex(0);
-    setAnswers({});
+    const draft = readExamDraft(result.quiz);
+    setIndex(draft.index);
+    setAnswers(draft.answers);
     setWarn("");
     setCanForce(false);
     setReportLabel(result.quiz.label || "");
@@ -109,6 +111,10 @@ export function V2Cards({ doneCount = 0, examInPlan = false, allLearned = true }
     setWarn("");
     setCanForce(false);
   }
+
+  useEffect(() => {
+    if (quiz && view === "quiz") saveExamDraft(quiz.id, { index, answers });
+  }, [quiz, view, index, answers]);
 
   async function submit(force: boolean) {
     if (!quiz) return;
@@ -133,6 +139,7 @@ export function V2Cards({ doneCount = 0, examInPlan = false, allLearned = true }
       setBusy(false);
       return;
     }
+    saveExamDraft(quiz.id, null);
     setReport(result.report);
     setReportLabel(quiz.label || reportLabel);
     await refreshCompletion();

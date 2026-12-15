@@ -1,3 +1,4 @@
+import { readExamDraft, saveExamDraft } from "./examDraft";
 import { useEffect, useState } from "react";
 import { Badge, Button, Card } from "../../components/ui";
 import { startExam, submitAssessment, submitExam, type AssessmentReport, type DailyExamReport, type Quiz } from "./api";
@@ -29,6 +30,9 @@ export function ExamCard({ onDone }: { onDone: () => void }) {
       return;
     }
     const paper = result.paper;
+    const draft = readExamDraft(paper);
+    setAnswers(draft.answers);
+    setIndex(draft.index);
     if (paper.type === "stage") {
       setKind("stage");
       setQuiz(paper);
@@ -42,6 +46,11 @@ export function ExamCard({ onDone }: { onDone: () => void }) {
   }
 
   useEffect(() => { void load(); }, []);
+
+  useEffect(() => {
+    if (!quiz) return;
+    saveExamDraft(quiz.id, daily || stageReport ? null : { index, answers });
+  }, [quiz, daily, stageReport, index, answers]);
 
   async function submit(force: boolean) {
     if (!quiz) return;

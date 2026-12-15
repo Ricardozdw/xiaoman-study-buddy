@@ -101,3 +101,20 @@ def test_postgres_schema_includes_v2_tables_with_forced_owner_policies():
         assert f"CREATE POLICY xiaoman_owner ON {table} TO personal_agent_app" in sql
         assert f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table} TO personal_agent_app;" in sql
     assert "WITH CHECK (user_id = NULLIF(current_setting('app.user_id', true), ''))" in sql
+
+
+def test_pending_goal_resume_and_restart_are_per_user(v2_client, auth):
+    from app.study.v2 import goal_flow
+
+    path = "/api/v2/goal/pending"
+    first, other = "resume-first", "resume-other"
+    with v2_client("1") as client:
+        assert client.get(path).status_code == 401
+        goal_flow.start(first, "skill", "Python", "三个月学会 Python，每天半小时")
+        answer = client.get(path, headers=auth(first)).json()["data"]["pending"]
+        assert answer["step"] == "materials" and "Python" in answer["question"]
+        assert client.get(path, headers=auth(other)).json()["data"]["pending"] is None
+        assert client.delete(path, headers=auth(other)).status_code == 200
+        assert goal_flow.pending(first)["daily_minutes"] == 30
+        assert client.delete(path, headers=auth(first)).status_code == 200
+        assert goal_flow.pending(first) is None

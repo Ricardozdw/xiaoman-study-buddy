@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 from sqlalchemy import select
 
 from app.data_access.session import SessionLocal
@@ -63,12 +66,31 @@ def _legacy_pages(session, user_id: str, lecture: str) -> list[dict]:
     if not candidates:
         return []
     key, chosen, mocked = next((item for item in candidates if not item[2]), candidates[0])
-    return [
+    pages = [
         {"lecture_id": lecture, "page": row.page_no, "text": row.text,
          **({"file_id": key} if key else {}), "mock": mocked,
          **({"sample": True} if mocked else {})}
         for row in chosen
     ]
+    # 大纲只有一页虚拟资料。补入本用户、本单元实际读过的讲解，PDF 仍走独立的原文路径。
+    metadata = by_id.get(key)
+    match = re.fullmatch(r"v2-outline://([a-f0-9]{32})/(\d+)", metadata.storage_path) if metadata else None
+    if match and lecture == f"lec-{match[2]}" and len(pages) == 1:
+        from app.study.v2.lecture import PLACEHOLDER
+        from app.study.v2.models import UnitLecture
+
+        lessons = session.scalars(select(UnitLecture).where(
+            UnitLecture.user_id == user_id, UnitLecture.outline_id == match[1],
+            UnitLecture.unit_no == int(match[2])).order_by(UnitLecture.created_at.desc()))
+        for lesson in lessons:
+            if PLACEHOLDER in lesson.sections_json:
+                continue
+            parts = [text for section in json.loads(lesson.sections_json)
+                     for text in (section["heading"], section["content"], section.get("example")) if text]
+            if parts:
+                pages[0]["text"] += "\n" + "\n".join(parts)
+                break
+    return pages
 
 
 def fetch_lecture_pages(user_id: str, lecture_id: str, *, file_id: str | None = None) -> list[dict]:

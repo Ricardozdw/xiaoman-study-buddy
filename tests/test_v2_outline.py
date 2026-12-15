@@ -264,3 +264,21 @@ def test_current_outline_follows_accept_undo_and_owner(api, owner, auth):
     assert api.get("/api/v2/outline/current", headers=other).json()["data"]["outline"] is None
     assert api.post(path + "/undo", headers=headers).status_code == 200
     assert api.get("/api/v2/outline/current", headers=headers).json()["data"]["outline"] is None
+
+
+def test_outline_content_only_adds_the_owners_matching_lecture(api, owner):
+    from app.study.materials.content import fetch_lecture_pages
+    from app.study.v2.models import UnitLecture
+
+    uid, headers = owner
+    outline_id = draft(api, owner)["id"]
+    assert api.post(f"/api/v2/outline/{outline_id}/accept", headers=headers).status_code == 200
+    before = fetch_lecture_pages(uid, "lec-1")[0]["text"]
+    with SessionLocal.begin() as session:
+        for user, no, title in [(uid, 1, "正确案例"), (uid, 2, "其他讲次"), ("other", 1, "其他用户")]:
+            session.add(UnitLecture(id=uuid4().hex, user_id=user, outline_id=outline_id, unit_no=no,
+                                    sections_json=json.dumps([{"heading": "辨析", "content": "概念解释", "example": title}])))
+    page = fetch_lecture_pages(uid, "lec-1")[0]
+    assert page["text"].startswith(before)
+    assert "概念解释" in page["text"] and "正确案例" in page["text"]
+    assert "其他讲次" not in page["text"] and "其他用户" not in page["text"]

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth import require_user
 from app.study.common.http import pack
-from . import assessment, completion, exam, lecture, mistakes, service, summary
+from . import assessment, completion, exam, goal_flow, lecture, mistakes, service, summary
 from .outline import Unit
 
 router = APIRouter()
@@ -16,6 +16,17 @@ router = APIRouter()
 @router.get("/api/v2/status")
 def status(user_id: str = Depends(require_user)):
     return pack({"enabled": True, "version": "2.0-min"}, mock=False)
+
+
+@router.get("/api/v2/goal/pending")
+def pending_goal(user_id: str = Depends(require_user)):
+    return pack({"pending": goal_flow.resume(user_id)}, mock=False)
+
+
+@router.delete("/api/v2/goal/pending")
+def restart_goal(user_id: str = Depends(require_user)):
+    goal_flow.restart(user_id)
+    return pack({"pending": None}, mock=False)
 
 
 class DraftBody(BaseModel):

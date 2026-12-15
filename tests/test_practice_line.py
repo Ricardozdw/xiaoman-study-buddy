@@ -196,3 +196,12 @@ def test_generated_schema_rejects_duplicate_options():
     q = generated_question()
     q["options"][1]["text"] = "三件"
     with pytest.raises(ValueError): GeneratedQuestion.model_validate(q)
+
+
+def test_question_count_matches_the_answer():
+    from app.study.practice.capabilities import count_matches
+
+    assert not count_matches("哪一对属于管理概念？", "项目、项目集与项目组合")
+    assert not count_matches("哪两项需要比较？", "项目、项目集、项目组合")
+    assert count_matches("哪两项需要比较？", "项目管理与运营")
+    assert count_matches("哪组属于管理概念？", "项目、项目集与项目组合")
